@@ -2,7 +2,7 @@ import datetime as dt
 import tempfile
 import unittest
 from pathlib import Path
-from fallback import decide, select, used_compute
+from fallback import adaptive_ttl, decide, select, used_compute
 
 NOW = dt.datetime(2026, 12, 10, tzinfo=dt.timezone.utc)
 
@@ -14,8 +14,8 @@ def report(cost, date="2026-12-10", sku="actions_linux"):
 
 class Tests(unittest.TestCase):
     def test_threshold(self):
-        self.assertFalse(select("17.09", 18, 95))
-        self.assertTrue(select("17.10", 18, 95))
+        self.assertFalse(select("17.81", 18, 99))
+        self.assertTrue(select("17.82", 18, 99))
 
     def test_paid_sku(self):
         self.assertEqual(used_compute(report(99, sku="large"), NOW.date(), {"large": "paid"}), 0)
@@ -54,3 +54,26 @@ class Tests(unittest.TestCase):
                 "vendor-linux", 300, p, NOW, lambda *_: report(1, sku="unknown")),
                 ("vendor-linux", "billing-unavailable"))
             self.assertFalse(p.exists())
+
+    def test_adaptive_boundaries(self):
+        for used, expected in [("16.19", 300), ("16.20", 60),
+                               ("17.63", 60), ("17.64", 0),
+                               ("17.81", 0), ("17.82", 300)]:
+            with self.subTest(used=used):
+                self.assertEqual(adaptive_ttl(used, 18, 99, 300), expected)
+        self.assertEqual(adaptive_ttl("16.20", 18, 99, 20), 20)
+        self.assertEqual(adaptive_ttl("17.00", 18, 95, 300), 0)
+        self.assertEqual(adaptive_ttl("17.82", 18, 99, 0), 0)
+
+    def test_adaptive_cache_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "decision.json"
+            def run(cost, seconds):
+                return decide("example-org", "fixture", 18, 99, "ubuntu-latest",
+                              "vendor-linux", 300, path,
+                              NOW + dt.timedelta(seconds=seconds), lambda *_: report(cost))
+            self.assertEqual(run("16.20", 0), ("ubuntu-latest", "live"))
+            self.assertEqual(run("17.64", 59), ("ubuntu-latest", "cache"))
+            self.assertEqual(run("17.64", 60), ("ubuntu-latest", "live"))
+            self.assertEqual(run("17.82", 61), ("vendor-linux", "live"))
+            self.assertEqual(run("17.82", 62), ("vendor-linux", "cache"))

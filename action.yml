@@ -13,7 +13,7 @@ inputs:
     required: true
   threshold:
     description: Percentage at which to switch
-    default: '95'
+    default: '99'
   github-runner:
     description: Primary runner label
     default: ubuntu-latest
@@ -21,7 +21,7 @@ inputs:
     description: Fallback runner label
     required: true
   cache-ttl:
-    description: Cache lifetime in seconds (0 disables)
+    description: Maximum cache lifetime in seconds (0 disables; shortened near threshold)
     default: '300'
   sku-classes:
     description: Optional complete JSON SKU classification map
@@ -41,17 +41,21 @@ runs:
       env:
         ORG: ${{ inputs.organization }}
         TTL: ${{ inputs.cache-ttl }}
+        ALLOWANCE: ${{ inputs.included-compute }}
+        THRESHOLD: ${{ inputs.threshold }}
+        SKU_CLASSES: ${{ inputs.sku-classes }}
       run: |
         python3 - <<'PY'
-        import os, hashlib, time, datetime
+        import os, hashlib, time, datetime, json
         ttl = int(os.environ["TTL"])
         if not 0 <= ttl <= 3600:
             raise ValueError("Invalid TTL")
-        org = hashlib.sha256(os.environ["ORG"].lower().encode()).hexdigest()
+        identity = [os.environ["ORG"].lower(), os.environ["ALLOWANCE"], os.environ["THRESHOLD"], os.environ["SKU_CLASSES"], ttl]
+        org = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         month = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
-        prefix = f"runner-fallback-v1-{org}-{month}-"
+        prefix = f"runner-fallback-v2-{org}-{month}-"
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-            f.write(f"prefix={prefix}\nkey={prefix}{int(time.time()) // max(1, ttl)}\n")
+            f.write(f"prefix={prefix}\nkey={prefix}{time.time_ns()}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}\n")
         PY
     - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
       if: inputs.cache-ttl != '0' && inputs.billing-token != ''
@@ -74,7 +78,7 @@ runs:
         CACHE_FILE: ${{ runner.temp }}/runner-fallback-decision.json
       run: python3 "$GITHUB_ACTION_PATH/fallback.py"
     - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
-      if: inputs.cache-ttl != '0' && steps.select.outputs.source == 'live' && steps.cache.outputs.cache-hit != 'true'
+      if: inputs.cache-ttl != '0' && steps.select.outputs.source == 'live'
       with:
         path: ${{ runner.temp }}/runner-fallback-decision.json
         key: ${{ steps.key.outputs.key }}
