@@ -1,0 +1,80 @@
+name: GitHub Runner Fallback
+description: Select GitHub or a fallback runner using included compute usage
+inputs:
+  organization:
+    description: Target GitHub organization
+    required: true
+  billing-token:
+    description: Read-only billing credential
+    required: false
+    default: ''
+  included-compute:
+    description: Monthly included compute in USD
+    required: true
+  threshold:
+    description: Percentage at which to switch
+    default: '95'
+  github-runner:
+    description: Primary runner label
+    default: ubuntu-latest
+  fallback-runner:
+    description: Fallback runner label
+    required: true
+  cache-ttl:
+    description: Cache lifetime in seconds (0 disables)
+    default: '300'
+  sku-classes:
+    description: Optional complete JSON SKU classification map
+    default: ''
+outputs:
+  runner:
+    description: Selected runner label
+    value: ${{ steps.select.outputs.runner }}
+  source:
+    description: live, cache, or billing-unavailable
+    value: ${{ steps.select.outputs.source }}
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      env:
+        ORG: ${{ inputs.organization }}
+        TTL: ${{ inputs.cache-ttl }}
+      run: |
+        python3 - <<'PY'
+        import os, hashlib, time, datetime
+        ttl = int(os.environ["TTL"])
+        if not 0 <= ttl <= 3600:
+            raise ValueError("Invalid TTL")
+        org = hashlib.sha256(os.environ["ORG"].lower().encode()).hexdigest()
+        month = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
+        prefix = f"runner-fallback-v1-{org}-{month}-"
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"prefix={prefix}\nkey={prefix}{int(time.time()) // max(1, ttl)}\n")
+        PY
+    - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+      if: inputs.cache-ttl != '0' && inputs.billing-token != ''
+      id: cache
+      with:
+        path: ${{ runner.temp }}/runner-fallback-decision.json
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
+    - id: select
+      shell: bash
+      env:
+        TARGET_ORG: ${{ inputs.organization }}
+        BILLING_TOKEN: ${{ inputs.billing-token }}
+        ALLOWANCE: ${{ inputs.included-compute }}
+        THRESHOLD: ${{ inputs.threshold }}
+        GITHUB_RUNNER: ${{ inputs.github-runner }}
+        FALLBACK_RUNNER: ${{ inputs.fallback-runner }}
+        CACHE_TTL: ${{ inputs.cache-ttl }}
+        SKU_CLASSES: ${{ inputs.sku-classes }}
+        CACHE_FILE: ${{ runner.temp }}/runner-fallback-decision.json
+      run: python3 "$GITHUB_ACTION_PATH/fallback.py"
+    - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+      if: inputs.cache-ttl != '0' && steps.select.outputs.source == 'live' && steps.cache.outputs.cache-hit != 'true'
+      with:
+        path: ${{ runner.temp }}/runner-fallback-decision.json
+        key: ${{ steps.key.outputs.key }}

@@ -1,74 +1,56 @@
 import datetime as dt
+import tempfile
 import unittest
-from fallback import select, used_compute, switch, validate
+from pathlib import Path
+from fallback import decide, select, used_compute
 
-TODAY = dt.date(2026, 12, 10)
-ORG = {"name": "example-org", "included_compute_usd": "18",
-       "sku_classes": {"actions_linux": "included", "large": "paid"},
-       "variables": {"CI_RUNNER": {"github": "ubuntu-latest", "fallback": "vendor-linux"}}}
+NOW = dt.datetime(2026, 12, 10, tzinfo=dt.timezone.utc)
 
 
-def report(cost, sku="actions_linux", date="2026-12-10"):
+def report(cost, date="2026-12-10", sku="actions_linux"):
     return {"usageItems": [{"product": "Actions", "unitType": "minutes",
-                            "sku": sku, "date": date, "grossAmount": cost, "netAmount": 0}]}
+                            "sku": sku, "date": date, "grossAmount": cost}]}
 
 
 class Tests(unittest.TestCase):
     def test_threshold(self):
-        self.assertFalse(select("16.19", 18, 90))
-        self.assertTrue(select("16.20", 18, 90))
+        self.assertFalse(select("17.09", 18, 95))
+        self.assertTrue(select("17.10", 18, 95))
 
     def test_paid_sku(self):
-        self.assertEqual(used_compute(report(99, "large"), TODAY, ORG["sku_classes"]), 0)
-
-    def test_unknown_sku(self):
-        with self.assertRaises(KeyError):
-            used_compute(report(1, "unknown"), TODAY, ORG["sku_classes"])
+        self.assertEqual(used_compute(report(99, sku="large"), NOW.date(), {"large": "paid"}), 0)
 
     def test_wrong_month(self):
         with self.assertRaises(ValueError):
-            used_compute(report(1, date="2026-11-30"), TODAY, ORG["sku_classes"])
+            used_compute(report(1, "2026-11-30"), NOW.date(), {"actions_linux": "included"})
 
     def test_invalid_amount(self):
         with self.assertRaises(ValueError):
-            select("NaN", 18, 90)
+            select("NaN", 18, 95)
 
-    def test_validation(self):
-        self.assertEqual(validate({"organizations": [ORG]}), [ORG])
-        with self.assertRaises(ValueError):
-            validate({"organizations": [ORG, ORG]})
+    def test_cache_and_reset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "decision.json"
+            calls = []
+            def run(cost, now=NOW, token="fixture", ttl=300, threshold=95):
+                def api(*args):
+                    calls.append(1)
+                    return report(cost, now.date().isoformat())
+                return decide("example-org", token, 18, threshold, "ubuntu-latest",
+                              "vendor-linux", ttl, path, now, api)
+            self.assertEqual(run(17.1), ("vendor-linux", "live"))
+            self.assertEqual(run(0), ("vendor-linux", "cache"))
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(run(0, NOW + dt.timedelta(seconds=300)), ("ubuntu-latest", "live"))
+            self.assertEqual(run(17.1, NOW + dt.timedelta(seconds=301), threshold=90), ("vendor-linux", "live"))
+            self.assertEqual(run(0, NOW.replace(month=1, year=2027, day=1)), ("ubuntu-latest", "live"))
+            self.assertEqual(run(0, token=""), ("vendor-linux", "billing-unavailable"))
+            self.assertEqual(run(0, ttl=0), ("ubuntu-latest", "live"))
 
-    def exercise(self, cost, initial, apply, visibility="selected"):
-        writes = []
-        state = {"value": initial, "visibility": visibility}
-        def api(token, path, method="GET", payload=None):
-            if "/billing/" in path:
-                return report(cost)
-            if method == "PATCH":
-                writes.append(payload)
-                state.update(payload)
-            return dict(state)
-        result = switch(ORG, "billing", "writer", apply, TODAY, api)
-        return result, writes
-
-    def test_dry_run(self):
-        self.assertEqual(self.exercise(17, "ubuntu-latest", False), (True, []))
-
-    def test_switch(self):
-        self.assertEqual(self.exercise(17, "ubuntu-latest", True),
-                         (True, [{"value": "vendor-linux"}]))
-
-    def test_idempotent(self):
-        self.assertEqual(self.exercise(17, "vendor-linux", True), (True, []))
-
-    def test_renewal(self):
-        self.assertEqual(self.exercise(0, "vendor-linux", True),
-                         (False, [{"value": "ubuntu-latest"}]))
-
-    def test_refuse_external_value(self):
-        with self.assertRaises(ValueError):
-            self.exercise(17, "manual-runner", True)
-
-    def test_refuse_broad_scope(self):
-        with self.assertRaises(ValueError):
-            self.exercise(17, "ubuntu-latest", True, "all")
+    def test_unknown_sku_falls_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "decision.json"
+            self.assertEqual(decide("example-org", "fixture", 18, 95, "ubuntu-latest",
+                "vendor-linux", 300, p, NOW, lambda *_: report(1, sku="unknown")),
+                ("vendor-linux", "billing-unavailable"))
+            self.assertFalse(p.exists())

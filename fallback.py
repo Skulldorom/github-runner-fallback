@@ -1,10 +1,8 @@
-"""Switch existing organization runner variables using GitHub compute usage."""
-import argparse
+"""Select a runner on demand using GitHub compute usage."""
 import datetime as dt
 import json
 import os
 import re
-import sys
 import urllib.request
 from decimal import Decimal
 from pathlib import Path
@@ -77,86 +75,77 @@ def label(value):
     return value
 
 
-def validate(config):
-    orgs = config["organizations"]
-    if not isinstance(orgs, list) or not orgs:
-        raise ValueError("Organizations required")
-    seen = set()
-    for org in orgs:
-        name = org["name"]
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", name) or name.lower() in seen:
-            raise ValueError("Invalid or duplicate organization")
-        seen.add(name.lower())
-        select(0, org["included_compute_usd"], org.get("switch_at_percent", 90))
-        classes = org["sku_classes"]
-        if not isinstance(classes, dict) or not classes or not all(
-                v in ("included", "paid", "excluded") for v in classes.values()):
-            raise ValueError("Invalid SKU mapping")
-        routes = org["variables"]
-        if not isinstance(routes, dict) or not routes:
-            raise ValueError("Variables required")
-        for name, route in routes.items():
-            if not re.fullmatch(r"[A-Z_][A-Z0-9_]{0,99}", name) or name.startswith("GITHUB_"):
-                raise ValueError("Invalid variable name")
-            if label(route["github"]) == label(route["fallback"]):
-                raise ValueError("Runner labels must differ")
-    return orgs
+
+DEFAULT_SKUS = {"actions_linux": "included", "actions_linux_arm": "included",
+                "actions_linux_slim": "included", "actions_windows": "included",
+                "actions_macos": "included"}
 
 
-def switch(org, billing_token, write_token, apply=False, today=None, api=request):
-    today = today or dt.datetime.now(dt.timezone.utc).date()
-    name = org["name"]
-    report = api(billing_token, f"/organizations/{name}/settings/billing/usage?year={today.year}&month={today.month}")
-    used = used_compute(report, today, org["sku_classes"])
-    fallback = select(used, org["included_compute_usd"], org.get("switch_at_percent", 90))
-    plans = []
-    for var, route in org["variables"].items():
-        path = f"/orgs/{name}/actions/variables/{var}"
-        current = api(write_token, path)
-        if current["visibility"] != "selected" or current["value"] not in (route["github"], route["fallback"]):
-            raise ValueError("Refusing unmanaged or broadly scoped variable")
-        desired = route["fallback" if fallback else "github"]
-        plans.append((var, path, current["value"], desired))
-    for var, path, current, desired in plans:
-        if apply and current != desired:
-            check = api(write_token, path)
-            if check["visibility"] != "selected" or check["value"] != current:
-                raise ValueError("Variable changed during check")
-            api(write_token, path, "PATCH", {"value": desired})
-            check = api(write_token, path)
-            if check["value"] != desired or check["visibility"] != "selected":
-                raise ValueError("Publication verification failed")
-        # Never print organization, usage, labels or tokens in public logs.
-        print(json.dumps({"mode": "apply" if apply else "dry-run",
-                          "decision": "fallback" if fallback else "github",
-                          "changed": apply and current != desired,
-                          "change_needed": current != desired}))
-    return fallback
+def decide(org, token, allowance, threshold, github, fallback, ttl, path,
+           now=None, api=request, sku_classes=None):
+    now = now or dt.datetime.now(dt.timezone.utc)
+    today = now.date()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", org):
+        raise ValueError("Invalid organization")
+    label(github)
+    label(fallback)
+    if github == fallback or not 0 <= ttl <= 3600:
+        raise ValueError("Invalid labels or TTL")
+    select(0, allowance, threshold)
+    classes = DEFAULT_SKUS if sku_classes is None else sku_classes
+    if not isinstance(classes, dict) or not classes or not all(
+            v in ("included", "paid", "excluded") for v in classes.values()):
+        raise ValueError("Invalid SKU mapping")
+    identity = {"org": org.lower(), "month": today.strftime("%Y-%m"),
+                "sku_classes": classes}
+    # Cache only a threshold decision, never credentials or billing totals.
+    identity.update(allowance=str(amount(allowance)), threshold=str(amount(threshold)))
+    if token and ttl:
+        try:
+            if path.stat().st_size > 8192:
+                raise ValueError("Oversized cache")
+            cached = json.loads(path.read_text())
+            age = now.timestamp() - cached["observed"]
+            if (cached["identity"] == identity and 0 <= age < ttl
+                    and type(cached["fallback"]) is bool):
+                return fallback if cached["fallback"] else github, "cache"
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
+            pass
+    try:
+        if not token:
+            raise ValueError("Missing billing token")
+        report = api(token, f"/organizations/{org}/settings/billing/usage?year={today.year}&month={today.month}")
+        use_fallback = select(used_compute(report, today, classes), allowance, threshold)
+    except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
+        return fallback, "billing-unavailable"
+    if ttl:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"identity": identity, "observed": now.timestamp(),
+                                        "fallback": use_fallback}))
+        except OSError:
+            pass
+    return fallback if use_fallback else github, "live"
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--config", default="config.json")
-    p.add_argument("--apply", action="store_true")
-    args = p.parse_args()
+    env = os.environ
     try:
-        config = validate(json.loads(Path(args.config).read_text()))
-        billing = os.environ["BILLING_TOKEN"]
-        writer = os.environ["VARIABLES_TOKEN"]
-        if not billing or not writer or billing == writer:
-            raise ValueError("Separate credentials required")
-    except (OSError, KeyError, ValueError, TypeError, ArithmeticError):
-        print("Configuration or credential error", file=sys.stderr)
+        classes = json.loads(env["SKU_CLASSES"]) if env.get("SKU_CLASSES") else None
+        runner, source = decide(
+            env["TARGET_ORG"], env.get("BILLING_TOKEN", ""),
+            env["ALLOWANCE"], env.get("THRESHOLD", "95"),
+            env["GITHUB_RUNNER"], env["FALLBACK_RUNNER"],
+            int(env.get("CACHE_TTL", "300")), Path(env["CACHE_FILE"]),
+            sku_classes=classes)
+        with open(env["GITHUB_OUTPUT"], "a") as out:
+            out.write(f"runner={runner}\nsource={source}\n")
+        print("Runner selection completed: " + source)
+        return 0
+    except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
+        print("Invalid selector configuration or output failure")
         return 1
-    failed = False
-    for org in config:
-        try:
-            switch(org, billing, writer, args.apply)
-        except (OSError, KeyError, ValueError, TypeError, ArithmeticError):
-            print("Billing or variable operation failed; inspect configuration privately", file=sys.stderr)
-            failed = True
-    return int(failed)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
