@@ -1,0 +1,17 @@
+{
+  "usageItems": [
+    {
+      "date": "2026-12-09",
+      "product": "Actions",
+      "sku": "actions_linux_4_core",
+      "quantity": 2000,
+      "unitType": "minutes",
+      "pricePerUnit": 0.012,
+      "grossAmount": 24.0,
+      "discountAmount": 24.0,
+      "netAmount": 0.0,
+      "organizationName": "example-larger",
+      "repositoryName": "example-larger/public-repo"
+    }
+  ]
+}

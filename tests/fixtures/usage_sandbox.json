@@ -1,0 +1,16 @@
+{
+  "usageItems": [
+    {
+      "date": "2026-12-10",
+      "product": "Sandbox",
+      "sku": "sandbox_linux",
+      "quantity": 1000,
+      "unitType": "minutes",
+      "pricePerUnit": 0.02,
+      "grossAmount": 20.0,
+      "discountAmount": 20.0,
+      "netAmount": 0.0,
+      "organizationName": "example-sandbox"
+    }
+  ]
+}

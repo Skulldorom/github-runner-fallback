@@ -1,0 +1,164 @@
+name: Integration
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    name: Select runners with the local mock API
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      github_runner: ${{ steps.below.outputs.runner }}
+      fallback_runner: ${{ steps.above.outputs.runner }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Start mock billing API
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          python3 tests/mock_api.py --port 8765 >mock.log 2>&1 &
+          for _ in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:8765/health >/dev/null; then
+              exit 0
+            fi
+            sleep 0.2
+          done
+          cat mock.log
+          exit 1
+      - name: Below threshold selects GitHub-hosted
+        id: below
+        uses: ./
+        with:
+          organization: example-below
+          billing-token: test-token
+          included-compute: '18'
+          github-runner: ubuntu-latest
+          fallback-runner: ubuntu-24.04
+          cache-ttl: '0'
+          timeout-seconds: '10'
+          api-url: http://127.0.0.1:8765
+      - name: Above threshold selects fallback
+        id: above
+        uses: ./
+        with:
+          organization: example-above
+          billing-token: test-token
+          included-compute: '18'
+          github-runner: ubuntu-latest
+          fallback-runner: ubuntu-24.04
+          cache-ttl: '0'
+          timeout-seconds: '10'
+          api-url: http://127.0.0.1:8765
+      - name: Public standard runner usage is excluded
+        id: public
+        uses: ./
+        with:
+          organization: example-public
+          billing-token: test-token
+          included-compute: '18'
+          github-runner: ubuntu-latest
+          fallback-runner: ubuntu-24.04
+          cache-ttl: '0'
+          timeout-seconds: '10'
+          api-url: http://127.0.0.1:8765
+      - name: Public larger runner usage is counted
+        id: larger
+        uses: ./
+        with:
+          organization: example-larger
+          billing-token: test-token
+          included-compute: '18'
+          github-runner: ubuntu-latest
+          fallback-runner: ubuntu-24.04
+          cache-ttl: '0'
+          timeout-seconds: '10'
+          api-url: http://127.0.0.1:8765
+      - name: Missing credentials select fallback
+        id: missing
+        uses: ./
+        with:
+          organization: example-below
+          included-compute: '18'
+          github-runner: ubuntu-latest
+          fallback-runner: ubuntu-24.04
+          cache-ttl: '0'
+          api-url: http://127.0.0.1:8765
+      - name: Manual override selects fallback without billing
+        id: override
+        uses: ./
+        with:
+          organization: example-below
+          included-compute: '18'
+          github-runner: ubuntu-latest
+          fallback-runner: ubuntu-24.04
+          override: fallback
+          cache-ttl: '0'
+          api-url: http://127.0.0.1:8765
+      - name: Verify selector outputs
+        shell: bash
+        timeout-minutes: 1
+        env:
+          BELOW_RUNNER: ${{ steps.below.outputs.runner }}
+          BELOW_SOURCE: ${{ steps.below.outputs.source }}
+          ABOVE_RUNNER: ${{ steps.above.outputs.runner }}
+          ABOVE_SOURCE: ${{ steps.above.outputs.source }}
+          PUBLIC_RUNNER: ${{ steps.public.outputs.runner }}
+          LARGER_RUNNER: ${{ steps.larger.outputs.runner }}
+          MISSING_RUNNER: ${{ steps.missing.outputs.runner }}
+          MISSING_SOURCE: ${{ steps.missing.outputs.source }}
+          MISSING_REASON: ${{ steps.missing.outputs.reason }}
+          OVERRIDE_RUNNER: ${{ steps.override.outputs.runner }}
+          OVERRIDE_SOURCE: ${{ steps.override.outputs.source }}
+        run: |
+          set -euo pipefail
+          test "$BELOW_RUNNER" = "ubuntu-latest"
+          test "$BELOW_SOURCE" = "live"
+          test "$ABOVE_RUNNER" = "ubuntu-24.04"
+          test "$ABOVE_SOURCE" = "live"
+          test "$PUBLIC_RUNNER" = "ubuntu-latest"
+          test "$LARGER_RUNNER" = "ubuntu-24.04"
+          test "$MISSING_RUNNER" = "ubuntu-24.04"
+          test "$MISSING_SOURCE" = "billing-unavailable"
+          test "$MISSING_REASON" = "missing-credentials"
+          test "$OVERRIDE_RUNNER" = "ubuntu-24.04"
+          test "$OVERRIDE_SOURCE" = "override"
+
+  consume-github:
+    name: Run downstream job on the GitHub-hosted label
+    needs: select
+    runs-on: ${{ needs.select.outputs.github_runner }}
+    timeout-minutes: 5
+    steps:
+      - name: Confirm downstream execution
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          test "${{ needs.select.outputs.github_runner }}" = "ubuntu-latest"
+          echo "Downstream job ran on the selected GitHub-hosted runner."
+
+  consume-fallback:
+    name: Run downstream job on the fallback label
+    needs: select
+    runs-on: ${{ needs.select.outputs.fallback_runner }}
+    timeout-minutes: 5
+    steps:
+      - name: Confirm downstream execution
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          test "${{ needs.select.outputs.fallback_runner }}" = "ubuntu-24.04"
+          echo "Downstream job ran on the selected fallback runner."

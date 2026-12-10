@@ -1,0 +1,44 @@
+name: Manual override
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Runner selection mode
+        type: choice
+        default: auto
+        options:
+          - auto
+          - github
+          - fallback
+
+permissions:
+  contents: read
+
+jobs:
+  select-runner:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    outputs:
+      runner: ${{ steps.select.outputs.runner }}
+      source: ${{ steps.select.outputs.source }}
+    steps:
+      - id: select
+        uses: Skulldorom/github-runner-fallback@REPLACE_WITH_REVIEWED_COMMIT
+        with:
+          organization: ${{ github.repository_owner }}
+          billing-token: ${{ secrets.BILLING_TOKEN }}
+          included-compute: '18'
+          github-runner: ubuntu-latest
+          fallback-runner: blacksmith-4vcpu-ubuntu-2404
+          override: ${{ inputs.target }}
+
+  test:
+    needs: select-runner
+    runs-on: ${{ needs.select-runner.outputs.runner }}
+    steps:
+      - name: Report the decision
+        run: echo "Selected via ${{ needs.select-runner.outputs.source }}"
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - run: make test

@@ -1,9 +1,15 @@
-name: CI
-on: [push, pull_request]
+name: Basic fallback
+
+on:
+  push:
+  pull_request:
+
 permissions:
   contents: read
+
 jobs:
   select-runner:
+    # The selector must stay available after the GitHub allowance is exhausted.
     runs-on: blacksmith-2vcpu-ubuntu-2404
     outputs:
       runner: ${{ steps.select.outputs.runner }}
@@ -14,12 +20,13 @@ jobs:
           organization: ${{ github.repository_owner }}
           billing-token: ${{ secrets.BILLING_TOKEN }}
           included-compute: '18'
-          fallback-runner: blacksmith-2vcpu-ubuntu-2404
-  ci:
+          fallback-runner: blacksmith-4vcpu-ubuntu-2404
+
+  test:
     needs: select-runner
     runs-on: ${{ needs.select-runner.outputs.runner }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
       - run: make test

@@ -1,0 +1,17 @@
+{
+  "usageItems": [
+    {
+      "date": "2026-12-10",
+      "product": "Actions",
+      "sku": "actions_new_runner",
+      "quantity": 100,
+      "unitType": "minutes",
+      "pricePerUnit": 0.01,
+      "grossAmount": 1.0,
+      "discountAmount": 1.0,
+      "netAmount": 0.0,
+      "organizationName": "example-unknown",
+      "repositoryName": "example-unknown/private-repo"
+    }
+  ]
+}

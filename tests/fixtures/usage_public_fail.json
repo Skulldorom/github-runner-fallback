@@ -1,0 +1,17 @@
+{
+  "usageItems": [
+    {
+      "date": "2026-12-08",
+      "product": "Actions",
+      "sku": "actions_linux",
+      "quantity": 1500,
+      "unitType": "minutes",
+      "pricePerUnit": 0.006,
+      "grossAmount": 9.0,
+      "discountAmount": 9.0,
+      "netAmount": 0.0,
+      "organizationName": "example-visibility-fail",
+      "repositoryName": "example-visibility-fail/private-repo"
+    }
+  ]
+}
