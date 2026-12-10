@@ -15,7 +15,7 @@ concurrency:
 jobs:
   select:
     name: Select runners with the local mock API
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
       github_runner: ${{ steps.below.outputs.runner }}

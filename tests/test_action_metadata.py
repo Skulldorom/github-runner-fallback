@@ -126,7 +126,9 @@ class ActionMetadataTests(unittest.TestCase):
                 if "uses" not in step:
                     self.assertEqual(step["shell"], "bash")
                     self.assertTrue(step.get("run"))
-                    self.assertIn("timeout-minutes", step)
+                    # Composite action steps cannot declare timeout-minutes;
+                    # callers set it on the job or the action step.
+                    self.assertNotIn("timeout-minutes", step)
 
     def test_cache_is_guarded(self):
         text = ACTION.read_text(encoding="utf-8")

@@ -15,6 +15,7 @@ jobs:
     steps:
       - id: select
         uses: Skulldorom/github-runner-fallback@REPLACE_WITH_REVIEWED_COMMIT
+        timeout-minutes: 8
         with:
           organization: ${{ github.repository_owner }}
           billing-token: ${{ secrets.BILLING_TOKEN }}

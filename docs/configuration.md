@@ -117,8 +117,9 @@ Overrides are intended for incident response and canary testing. They produce
 Total time budget for all billing and visibility requests in one decision,
 from `10` to `300` seconds. The budget is shared across retries and pagination,
 so a slow visibility listing cannot extend the run indefinitely. Individual
-requests also use a 15-second socket timeout. Action steps have their own
-`timeout-minutes` guard.
+requests also use a 15-second socket timeout. Composite action steps cannot
+declare `timeout-minutes`; set it on the selector job or on the step that calls
+this action.
 
 ### `api-url` (optional, default empty)
 

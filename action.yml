@@ -78,7 +78,6 @@ runs:
   steps:
     - name: Check Python
       shell: bash
-      timeout-minutes: 1
       run: |
         if ! command -v python3 >/dev/null 2>&1; then
           echo "::error::python3 is required on the selector runner"
@@ -91,7 +90,6 @@ runs:
     - name: Compute cache key
       id: key
       shell: bash
-      timeout-minutes: 2
       env:
         TARGET_ORG: ${{ inputs.organization }}
         ALLOWANCE: ${{ inputs.included-compute }}
@@ -117,7 +115,6 @@ runs:
     - name: Select runner
       id: select
       shell: bash
-      timeout-minutes: 6
       env:
         TARGET_ORG: ${{ inputs.organization }}
         BILLING_TOKEN: ${{ inputs.billing-token }}
