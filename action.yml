@@ -108,7 +108,7 @@ runs:
       id: cache
       if: inputs.cache-ttl != '0' && inputs.billing-token != '' && inputs.override == 'auto'
       continue-on-error: true
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/runner-fallback-decision.json
         key: ${{ steps.key.outputs.key }}
@@ -135,7 +135,7 @@ runs:
     - name: Save decision cache
       if: inputs.cache-ttl != '0' && steps.select.outputs.cacheable == 'true'
       continue-on-error: true
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/runner-fallback-decision.json
         key: ${{ steps.key.outputs.key }}
