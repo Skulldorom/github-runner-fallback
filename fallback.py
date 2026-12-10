@@ -81,6 +81,19 @@ DEFAULT_SKUS = {"actions_linux": "included", "actions_linux_arm": "included",
                 "actions_macos": "included"}
 
 
+def adaptive_ttl(used, allowance, threshold, ttl):
+    """Cap cache lifetime near the configured switching threshold."""
+    used, allowance, threshold = map(amount, (used, allowance, threshold))
+    percent = used * 100 / allowance
+    if percent >= threshold:
+        return ttl
+    if percent >= min(Decimal(98), threshold - 1):
+        return 0
+    if percent >= min(Decimal(90), threshold - 5):
+        return min(ttl, 60)
+    return ttl
+
+
 def decide(org, token, allowance, threshold, github, fallback, ttl, path,
            now=None, api=request, sku_classes=None):
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -107,7 +120,9 @@ def decide(org, token, allowance, threshold, github, fallback, ttl, path,
             cached = json.loads(path.read_text())
             age = now.timestamp() - cached["observed"]
             if (cached["identity"] == identity and 0 <= age < ttl
-                    and type(cached["fallback"]) is bool):
+                    and type(cached["fallback"]) is bool
+                    and type(cached["ttl"]) is int
+                    and 0 <= cached["ttl"] <= ttl and age < cached["ttl"]):
                 return fallback if cached["fallback"] else github, "cache"
         except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
             pass
@@ -115,14 +130,17 @@ def decide(org, token, allowance, threshold, github, fallback, ttl, path,
         if not token:
             raise ValueError("Missing billing token")
         report = api(token, f"/organizations/{org}/settings/billing/usage?year={today.year}&month={today.month}")
-        use_fallback = select(used_compute(report, today, classes), allowance, threshold)
+        used = used_compute(report, today, classes)
+        use_fallback = select(used, allowance, threshold)
+        effective_ttl = adaptive_ttl(used, allowance, threshold, ttl)
     except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
         return fallback, "billing-unavailable"
     if ttl:
         try:
+            path.unlink(missing_ok=True)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps({"identity": identity, "observed": now.timestamp(),
-                                        "fallback": use_fallback}))
+                                        "fallback": use_fallback, "ttl": effective_ttl}))
         except OSError:
             pass
     return fallback if use_fallback else github, "live"
@@ -134,7 +152,7 @@ def main():
         classes = json.loads(env["SKU_CLASSES"]) if env.get("SKU_CLASSES") else None
         runner, source = decide(
             env["TARGET_ORG"], env.get("BILLING_TOKEN", ""),
-            env["ALLOWANCE"], env.get("THRESHOLD", "95"),
+            env["ALLOWANCE"], env.get("THRESHOLD", "99"),
             env["GITHUB_RUNNER"], env["FALLBACK_RUNNER"],
             int(env.get("CACHE_TTL", "300")), Path(env["CACHE_FILE"]),
             sku_classes=classes)
