@@ -1,0 +1,30 @@
+{
+  "usageItems": [
+    {
+      "date": "2026-12-05",
+      "product": "Actions",
+      "sku": "actions_linux",
+      "quantity": 1000,
+      "unitType": "minutes",
+      "pricePerUnit": 0.006,
+      "grossAmount": 6.0,
+      "discountAmount": 6.0,
+      "netAmount": 0.0,
+      "organizationName": "example-below",
+      "repositoryName": "example-below/private-repo"
+    },
+    {
+      "date": "2026-12-06",
+      "product": "Actions",
+      "sku": "actions_windows",
+      "quantity": 500,
+      "unitType": "minutes",
+      "pricePerUnit": 0.01,
+      "grossAmount": 5.0,
+      "discountAmount": 5.0,
+      "netAmount": 0.0,
+      "organizationName": "example-below",
+      "repositoryName": "example-below/private-repo"
+    }
+  ]
+}

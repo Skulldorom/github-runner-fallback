@@ -1,84 +1,141 @@
 name: GitHub Runner Fallback
-description: Select GitHub or a fallback runner using included compute usage
+description: Select GitHub-hosted or fallback runners from included compute usage
+author: Skulldorom
+branding:
+  icon: refresh-cw
+  color: blue
 inputs:
   organization:
-    description: Target GitHub organization
+    description: GitHub organization whose enhanced billing report is read
     required: true
   billing-token:
-    description: Read-only billing credential
+    description: >-
+      Classic PAT for an organization owner or billing manager. The billing
+      endpoints do not support fine-grained PATs. Leave empty to select fallback.
+    required: false
+    default: ''
+  visibility-token:
+    description: >-
+      Optional token used to list public repositories. Defaults to billing-token.
+      Public repository metadata is available without a token but is rate limited.
     required: false
     default: ''
   included-compute:
-    description: Monthly included compute in USD
+    description: Monthly included compute in USD (12, 18, or 300 for standard plans)
     required: true
   threshold:
-    description: Percentage at which to switch
+    description: Percentage of included compute at which to select fallback
+    required: false
     default: '99'
   github-runner:
-    description: Primary runner label
+    description: Primary GitHub-hosted runner label or runs-on JSON value
+    required: false
     default: ubuntu-latest
   fallback-runner:
-    description: Fallback runner label
+    description: Fallback runner label or runs-on JSON value
     required: true
   cache-ttl:
-    description: Maximum cache lifetime in seconds (0 disables; shortened near threshold)
+    description: >-
+      Maximum decision cache lifetime in seconds (0 disables, 1-3600). The
+      effective lifetime is shortened near the threshold.
+    required: false
     default: '300'
   sku-classes:
-    description: Optional complete JSON SKU classification map
+    description: >-
+      Optional JSON object mapping SKUs to included, public-free, or excluded.
+      Unknown Actions SKUs fail closed to the fallback runner.
+    required: false
+    default: ''
+  override:
+    description: 'auto, github, or fallback. Manual overrides skip billing and cache.'
+    required: false
+    default: auto
+  timeout-seconds:
+    description: Total billing and visibility request budget in seconds (10-300)
+    required: false
+    default: '60'
+  api-url:
+    description: >-
+      Optional GitHub API root for GHES or testing. Must equal the exact
+      GITHUB_API_URL root or https://api.github.com, except loopback HTTP for
+      tests. Credentials are never sent to another root. Defaults to
+      GITHUB_API_URL or https://api.github.com.
+    required: false
     default: ''
 outputs:
   runner:
-    description: Selected runner label
+    description: Selected runner label or runs-on JSON value
     value: ${{ steps.select.outputs.runner }}
   source:
-    description: live, cache, or billing-unavailable
+    description: live, cache, override, or billing-unavailable
     value: ${{ steps.select.outputs.source }}
+  reason:
+    description: Safe reason code when source is billing-unavailable
+    value: ${{ steps.select.outputs.reason }}
+  cacheable:
+    description: Whether the live decision was written to the local cache file
+    value: ${{ steps.select.outputs.cacheable }}
 runs:
   using: composite
   steps:
-    - id: key
+    - name: Check Python
       shell: bash
-      env:
-        ORG: ${{ inputs.organization }}
-        TTL: ${{ inputs.cache-ttl }}
-        ALLOWANCE: ${{ inputs.included-compute }}
-        THRESHOLD: ${{ inputs.threshold }}
-        SKU_CLASSES: ${{ inputs.sku-classes }}
       run: |
-        python3 - <<'PY'
-        import os, hashlib, time, datetime, json
-        ttl = int(os.environ["TTL"])
-        if not 0 <= ttl <= 3600:
-            raise ValueError("Invalid TTL")
-        identity = [os.environ["ORG"].lower(), os.environ["ALLOWANCE"], os.environ["THRESHOLD"], os.environ["SKU_CLASSES"], ttl]
-        org = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-        month = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
-        prefix = f"runner-fallback-v2-{org}-{month}-"
-        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-            f.write(f"prefix={prefix}\nkey={prefix}{time.time_ns()}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}\n")
-        PY
-    - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
-      if: inputs.cache-ttl != '0' && inputs.billing-token != ''
-      id: cache
-      with:
-        path: ${{ runner.temp }}/runner-fallback-decision.json
-        key: ${{ steps.key.outputs.key }}
-        restore-keys: ${{ steps.key.outputs.prefix }}
-    - id: select
+        if ! command -v python3 >/dev/null 2>&1; then
+          echo "::error::python3 is required on the selector runner"
+          exit 1
+        fi
+        if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)'; then
+          echo "::error::Python 3.9 or newer is required on the selector runner"
+          exit 1
+        fi
+    - name: Compute cache key
+      id: key
       shell: bash
       env:
         TARGET_ORG: ${{ inputs.organization }}
-        BILLING_TOKEN: ${{ inputs.billing-token }}
         ALLOWANCE: ${{ inputs.included-compute }}
         THRESHOLD: ${{ inputs.threshold }}
         GITHUB_RUNNER: ${{ inputs.github-runner }}
         FALLBACK_RUNNER: ${{ inputs.fallback-runner }}
         CACHE_TTL: ${{ inputs.cache-ttl }}
         SKU_CLASSES: ${{ inputs.sku-classes }}
+        OVERRIDE: ${{ inputs.override }}
+        REQUEST_BUDGET: ${{ inputs.timeout-seconds }}
+        API_URL: ${{ inputs.api-url }}
+      run: python3 "$GITHUB_ACTION_PATH/fallback.py" --cache-key
+    - name: Restore decision cache
+      id: cache
+      if: inputs.cache-ttl != '0' && inputs.billing-token != '' && inputs.override == 'auto'
+      continue-on-error: true
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/runner-fallback-decision.json
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
+        fail-on-cache-miss: false
+    - name: Select runner
+      id: select
+      shell: bash
+      env:
+        TARGET_ORG: ${{ inputs.organization }}
+        BILLING_TOKEN: ${{ inputs.billing-token }}
+        VISIBILITY_TOKEN: ${{ inputs.visibility-token }}
+        ALLOWANCE: ${{ inputs.included-compute }}
+        THRESHOLD: ${{ inputs.threshold }}
+        GITHUB_RUNNER: ${{ inputs.github-runner }}
+        FALLBACK_RUNNER: ${{ inputs.fallback-runner }}
+        CACHE_TTL: ${{ inputs.cache-ttl }}
+        SKU_CLASSES: ${{ inputs.sku-classes }}
+        OVERRIDE: ${{ inputs.override }}
         CACHE_FILE: ${{ runner.temp }}/runner-fallback-decision.json
+        REQUEST_BUDGET: ${{ inputs.timeout-seconds }}
+        API_URL: ${{ inputs.api-url }}
       run: python3 "$GITHUB_ACTION_PATH/fallback.py"
-    - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
-      if: inputs.cache-ttl != '0' && steps.select.outputs.source == 'live'
+    - name: Save decision cache
+      if: inputs.cache-ttl != '0' && steps.select.outputs.cacheable == 'true'
+      continue-on-error: true
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/runner-fallback-decision.json
         key: ${{ steps.key.outputs.key }}

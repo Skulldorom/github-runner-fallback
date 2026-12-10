@@ -1,0 +1,53 @@
+name: Shared runner decision
+
+on:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  select-runner:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    outputs:
+      runner: ${{ steps.select.outputs.runner }}
+      source: ${{ steps.select.outputs.source }}
+    steps:
+      - id: select
+        uses: Skulldorom/github-runner-fallback@REPLACE_WITH_REVIEWED_COMMIT
+        timeout-minutes: 8
+        with:
+          organization: ${{ github.repository_owner }}
+          billing-token: ${{ secrets.BILLING_TOKEN }}
+          included-compute: '18'
+          fallback-runner: blacksmith-4vcpu-ubuntu-2404
+
+  lint:
+    needs: select-runner
+    runs-on: ${{ needs.select-runner.outputs.runner }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - run: make lint
+
+  test:
+    needs: select-runner
+    runs-on: ${{ needs.select-runner.outputs.runner }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - run: make test
+
+  build:
+    needs: [select-runner, lint, test]
+    runs-on: ${{ needs.select-runner.outputs.runner }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - run: make build
+      - name: Report the decision source
+        run: echo "Selected via ${{ needs.select-runner.outputs.source }}"

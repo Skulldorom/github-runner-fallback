@@ -1,0 +1,12 @@
+[
+  {
+    "name": "public-repo",
+    "full_name": "example-public/public-repo",
+    "private": false
+  },
+  {
+    "name": "docs",
+    "full_name": "example-public/docs",
+    "private": false
+  }
+]

@@ -1,0 +1,58 @@
+name: AMD64 and ARM64 fallback
+
+on:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  select-amd64:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    outputs:
+      runner: ${{ steps.select.outputs.runner }}
+    steps:
+      - id: select
+        uses: Skulldorom/github-runner-fallback@REPLACE_WITH_REVIEWED_COMMIT
+        timeout-minutes: 8
+        with:
+          organization: ${{ github.repository_owner }}
+          billing-token: ${{ secrets.BILLING_TOKEN }}
+          included-compute: '18'
+          github-runner: ubuntu-latest
+          fallback-runner: blacksmith-4vcpu-ubuntu-2404
+
+  select-arm64:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    outputs:
+      runner: ${{ steps.select.outputs.runner }}
+    steps:
+      - id: select
+        uses: Skulldorom/github-runner-fallback@REPLACE_WITH_REVIEWED_COMMIT
+        timeout-minutes: 8
+        with:
+          organization: ${{ github.repository_owner }}
+          billing-token: ${{ secrets.BILLING_TOKEN }}
+          included-compute: '18'
+          github-runner: ubuntu-24.04-arm
+          fallback-runner: blacksmith-4vcpu-ubuntu-2404-arm
+
+  build-amd64:
+    needs: select-amd64
+    runs-on: ${{ needs.select-amd64.outputs.runner }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - run: uname -m && make test
+
+  build-arm64:
+    needs: select-arm64
+    runs-on: ${{ needs.select-arm64.outputs.runner }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - run: uname -m && make test

@@ -3,3 +3,8 @@ __pycache__/
 .venv/
 .env
 config.json
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/

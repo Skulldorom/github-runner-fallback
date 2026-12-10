@@ -1,0 +1,15 @@
+{
+  "usageItems": [
+    {
+      "date": "2026-12-10",
+      "product": "Actions",
+      "sku": "actions_linux",
+      "quantity": 100,
+      "unitType": "minutes",
+      "pricePerUnit": 0.006,
+      "grossAmount": 0.6,
+      "organizationName": "example-malformed",
+      "repositoryName": "example-malformed/private-repo"
+    }
+  ]
+}
