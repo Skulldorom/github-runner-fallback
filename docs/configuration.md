@@ -99,8 +99,14 @@ sku-classes: |
 
 Overrides are merged with the built-in map. Keys are normalized by lowercasing
 and replacing runs of characters outside `a-z0-9` with `_`. Conflicting aliases
-are rejected. `paid` is accepted as a deprecated alias for `included`. Unknown
-SKUs not listed in the map fail closed to fallback.
+are rejected. Unknown SKUs not listed in the map fail closed to fallback.
+
+`paid` is accepted only as a deprecated alias for `excluded`. Older releases
+accepted `paid` but never counted it toward included compute. Mapping it to
+`included` now would silently change accounting, so it keeps its legacy meaning.
+Sites that used `paid` for a SKU that does draw from included compute must
+change the value to `included`. Sites that meant "not included compute" can
+change it to `excluded`.
 
 ### `override` (optional, default `auto`)
 
@@ -116,10 +122,12 @@ Overrides are intended for incident response and canary testing. They produce
 
 Total time budget for all billing and visibility requests in one decision,
 from `10` to `300` seconds. The budget is shared across retries and pagination,
-so a slow visibility listing cannot extend the run indefinitely. Individual
-requests also use a 15-second socket timeout. Composite action steps cannot
-declare `timeout-minutes`; set it on the selector job or on the step that calls
-this action.
+so a slow visibility listing cannot extend the run indefinitely. Response
+bodies are read in bounded chunks and checked against the same deadline, so a
+server that trickles bytes cannot keep a request alive past the budget. Each
+individual socket read still uses the smaller of a 15-second timeout and the
+remaining budget. Composite action steps cannot declare `timeout-minutes`; set
+it on the selector job or on the step that calls this action.
 
 ### `api-url` (optional, default empty)
 
@@ -128,8 +136,12 @@ API root. Empty uses `GITHUB_API_URL` when set, otherwise
 (`localhost`, `127.0.0.1`, `::1`) is accepted for tests. Credentials, query
 strings, fragments, and `..` path segments are rejected.
 
-Use this for GHES, for a proxy, or for deterministic integration tests. Do not
-point it at an untrusted host while a billing token is configured.
+The billing token is only sent to a trusted root: `https://api.github.com`, the
+exact root in the runner-provided `GITHUB_API_URL`, or a loopback test server.
+A different host, port, or path fails before a request is made, so a
+misconfigured or attacker-controlled `api-url` cannot receive credentials. For
+GHES, leave this empty or set it to the same root the runner already exposes in
+`GITHUB_API_URL`.
 
 ## Outputs
 

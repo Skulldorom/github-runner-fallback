@@ -11,6 +11,7 @@ jobs:
     # A small always-on runner keeps the selector available when GitHub is over
     # the included allowance.
     runs-on: [self-hosted, linux, selector]
+    timeout-minutes: 10
     outputs:
       runner: ${{ steps.select.outputs.runner }}
     steps:

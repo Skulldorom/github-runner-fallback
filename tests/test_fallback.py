@@ -70,11 +70,15 @@ class FakeResponse:
         self.body = body if isinstance(body, bytes) else body.encode("utf-8")
         self.status = status
         self.headers = headers or email.message.Message()
+        self._offset = 0
 
     def read(self, amount=-1):
         if amount is None or amount < 0:
-            return self.body
-        return self.body[:amount]
+            chunk = self.body[self._offset :]
+        else:
+            chunk = self.body[self._offset : self._offset + amount]
+        self._offset += len(chunk)
+        return chunk
 
     def __enter__(self):
         return self
@@ -364,7 +368,16 @@ class SkuClassTests(unittest.TestCase):
         )
         self.assertEqual(
             fallback.classify_sku("actions_linux", classes),
-            fallback.CLASS_INCLUDED,
+            fallback.CLASS_EXCLUDED,
+        )
+
+    def test_paid_alias_preserves_legacy_excluded_semantics(self):
+        # Older releases accepted `paid` but never counted it. Mapping it to
+        # `included` would silently change accounting, so it stays excluded.
+        classes = fallback.sku_classes({"actions_brand_new": "paid"})
+        self.assertEqual(
+            fallback.classify_sku("actions_brand_new", classes),
+            fallback.CLASS_EXCLUDED,
         )
 
     def test_invalid_overrides(self):
@@ -473,10 +486,21 @@ class BillingTests(unittest.TestCase):
         )
 
     def test_invalid_repository_name(self):
-        for value in (1, "bad repo", "a" * 250):
+        for value in (1, "bad repo", "a" * 250, ".", "..", "example-org/.."):
             with self.subTest(value=value):
                 with self.assertRaises(fallback.BillingError):
                     fallback.used_compute(report(row(repo=value)), TODAY)
+
+    def test_dot_prefixed_repository_names(self):
+        for value in (".github", "example-org/.github", "example-org/repo.js"):
+            with self.subTest(value=value):
+                self.assertEqual(fallback._repo_key(value), value.lower())
+        value = fallback.used_compute(
+            report(row(gross="60", repo="example-org/.github")),
+            TODAY,
+            public_repositories={"example-org/.github"},
+        )
+        self.assertEqual(value, Decimal(0))
 
     def test_unknown_sku(self):
         with self.assertRaises(fallback.UnknownSKUError):
@@ -551,7 +575,7 @@ class PublicRepositoryTests(unittest.TestCase):
     def test_lists_names(self):
         calls = []
 
-        def api(token, path, budget=None):
+        def api(token, path, budget=None, allow_pagination=False):
             calls.append((token, path, budget))
             return [
                 {
@@ -580,7 +604,7 @@ class PublicRepositoryTests(unittest.TestCase):
             [],
         ]
 
-        def api(token, path, budget=None):
+        def api(token, path, budget=None, allow_pagination=False):
             return pages.pop(0)
 
         names = fallback.public_repositories("example-org", api=api)
@@ -597,7 +621,7 @@ class PublicRepositoryTests(unittest.TestCase):
             for i in range(100)
         ]
 
-        def api(token, path, budget=None):
+        def api(token, path, budget=None, allow_pagination=False):
             return copy.deepcopy(page)
 
         with self.assertRaises(fallback.BillingError) as caught:
@@ -658,16 +682,31 @@ class RequestTests(EnvMixin):
 
     def test_explicit_root_overrides_environment(self):
         opener = FakeOpener([FakeResponse(b'{"ok": true}')])
-        fallback.request(
-            "token",
-            "/test",
-            budget=10,
-            opener=opener,
-            root="https://ghe.example.com/api/v3",
-        )
+        with mock.patch.dict(
+            os.environ, {"GITHUB_API_URL": "https://ghe.example.com/api/v3"}
+        ):
+            fallback.request(
+                "token",
+                "/test",
+                budget=10,
+                opener=opener,
+                root="https://ghe.example.com/api/v3",
+            )
         self.assertEqual(
             opener.requests[0].full_url, "https://ghe.example.com/api/v3/test"
         )
+
+    def test_untrusted_root_is_rejected_before_sending_credentials(self):
+        opener = FakeOpener([])
+        with self.assertRaises(fallback.ConfigurationError):
+            fallback.request(
+                "token",
+                "/test",
+                budget=10,
+                opener=opener,
+                root="https://attacker.example.com/api/v3",
+            )
+        self.assertEqual(opener.calls, 0)
 
     def test_explicit_root_is_validated(self):
         for root in ("http://evil.example.com", "https://user:pass@example.com"):
@@ -719,6 +758,72 @@ class RequestTests(EnvMixin):
         self.assertEqual(len(sleeps), 1)
         self.assertGreaterEqual(sleeps[0], 1)
         self.assertLessEqual(sleeps[0], 3)
+
+    def test_rejects_paginated_billing_response(self):
+        headers = email.message.Message()
+        headers["Link"] = '<https://api.github.com/x?page=2>; rel="next"'
+        opener = FakeOpener([FakeResponse(headers=headers)])
+        with self.assertRaises(fallback.BillingError) as caught:
+            fallback.request("", "/test", budget=10, opener=opener)
+        self.assertEqual(caught.exception.reason, "unexpected-pagination")
+
+    def test_allows_pagination_when_requested(self):
+        headers = email.message.Message()
+        headers["Link"] = '<https://api.github.com/x?page=2>; rel="next"'
+        opener = FakeOpener([FakeResponse(b"[]", headers=headers)])
+        self.assertEqual(
+            fallback.request(
+                "", "/test", budget=10, opener=opener, allow_pagination=True
+            ),
+            [],
+        )
+
+    def test_retry_after_beyond_budget_fails_closed(self):
+        headers = email.message.Message()
+        headers["Retry-After"] = "120"
+        sleeps = []
+        opener = FakeOpener([http_error(429, headers), FakeResponse()])
+        with self.assertRaises(fallback.BillingError) as caught:
+            fallback.request("", "/test", budget=5, opener=opener, sleep=sleeps.append)
+        self.assertEqual(caught.exception.reason, "request-timeout")
+        self.assertEqual(sleeps, [])
+
+    def test_invalid_retry_after_does_not_retry_early(self):
+        headers = email.message.Message()
+        headers["Retry-After"] = "not-a-delay"
+        sleeps = []
+        opener = FakeOpener([http_error(429, headers), FakeResponse()])
+        with self.assertRaises(fallback.BillingError) as caught:
+            fallback.request("", "/test", budget=5, opener=opener, sleep=sleeps.append)
+        self.assertEqual(caught.exception.reason, "request-timeout")
+        self.assertEqual(sleeps, [])
+
+    def test_body_read_respects_deadline(self):
+        clock = [0.0]
+
+        class SlowResponse(FakeResponse):
+            def read(self, amount=-1):
+                clock[0] += 4
+                return super().read(amount)
+
+        body = b"{" + b'"x": 1, ' * 20000 + b'"y": 2}'
+        opener = FakeOpener([SlowResponse(body=body)])
+        with self.assertRaises(fallback.BillingError) as caught:
+            fallback.request(
+                "", "/test", budget=5, opener=opener, clock=lambda: clock[0]
+            )
+        self.assertEqual(caught.exception.reason, "request-timeout")
+
+    def test_rate_limit_reset_beyond_budget_fails_closed(self):
+        headers = email.message.Message()
+        headers["X-RateLimit-Remaining"] = "0"
+        headers["X-RateLimit-Reset"] = str(int(time.time()) + 120)
+        sleeps = []
+        opener = FakeOpener([http_error(403, headers), FakeResponse()])
+        with self.assertRaises(fallback.BillingError) as caught:
+            fallback.request("", "/test", budget=5, opener=opener, sleep=sleeps.append)
+        self.assertEqual(caught.exception.reason, "request-timeout")
+        self.assertEqual(sleeps, [])
 
     def test_plain_403_is_not_retried(self):
         opener = FakeOpener([http_error(403)])
@@ -845,9 +950,29 @@ class ApiRootTests(unittest.TestCase):
             "https://ghe.example.com/api/v3",
         )
         self.assertEqual(
-            fallback.api_root({"API_URL": "https://ghe.example.com/api/v3/"}),
+            fallback.api_root(
+                {
+                    "API_URL": "https://ghe.example.com/api/v3/",
+                    "GITHUB_API_URL": "https://ghe.example.com/api/v3",
+                }
+            ),
             "https://ghe.example.com/api/v3",
         )
+        with self.assertRaises(fallback.ConfigurationError):
+            fallback.api_root({"API_URL": "https://ghe.example.com/api/v3/"})
+        for value in (
+            "https://ghe.example.com:8443/api/v3",
+            "https://ghe.example.com/api/v3/extra",
+            "https://ghe.example.com/other",
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(fallback.ConfigurationError):
+                    fallback.api_root(
+                        {
+                            "API_URL": value,
+                            "GITHUB_API_URL": "https://ghe.example.com/api/v3",
+                        }
+                    )
         self.assertEqual(
             fallback.api_root({"API_URL": "http://127.0.0.1:8765"}),
             "http://127.0.0.1:8765",
@@ -1011,7 +1136,7 @@ class DecideTests(unittest.TestCase):
                 self.calls = []
                 self.tokens = []
 
-            def __call__(self, token, path, budget=None):
+            def __call__(self, token, path, budget=None, allow_pagination=False):
                 self.calls.append(path)
                 self.tokens.append(token)
                 if "/billing/usage" in path:
@@ -1215,7 +1340,12 @@ class DecideTests(unittest.TestCase):
         first = self.make_api(report(row(gross="6")))
         self.decide(first)
         second = self.make_api(report(row(gross="6")))
-        decision = self.decide(second, api_root_value="https://ghe.example.com/api/v3")
+        with mock.patch.dict(
+            os.environ, {"GITHUB_API_URL": "https://ghe.example.com/api/v3"}
+        ):
+            decision = self.decide(
+                second, api_root_value="https://ghe.example.com/api/v3"
+            )
         self.assertEqual(decision.source, "live")
         third = self.make_api(report(row(gross="6")))
         decision = self.decide(third, fallback="other-fallback")

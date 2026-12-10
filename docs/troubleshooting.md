@@ -25,8 +25,11 @@ Check `source` and `reason` on the selector step:
   public repository listing failed unexpectedly or exceeded 5,000 entries. An
   HTTP failure from the listing is reported as its `http-*` code. Check the
   visibility token and the organization's public repository count.
-- `unexpected-redirect` or `response-too-large`: the API returned an unexpected
-  response. Check proxies and the `api-url` value.
+- `unexpected-redirect`, `response-too-large`, or `unexpected-pagination`: the
+  API returned an unexpected response. The billing report must be a single
+  complete object; a `Link` or `X-Next-Page` continuation indicator selects
+  fallback instead of summing a partial report. Check proxies and the `api-url`
+  value.
 
 ## The selector job is queued
 
@@ -72,7 +75,20 @@ which selects fallback earlier than necessary. This is conservative by design.
 Public standard-runner rows require a visibility lookup. If a repository is not
 returned by the organization public repository listing, it is counted. Check
 that the token can list organization repositories, and that the repository is
-actually public.
+actually public. Renamed, transferred, deleted, or now-private repositories are
+also counted, which is the safe direction.
+
+## GitHub-hosted usage is undercounted
+
+Visibility is read now, not historically. If a repository was private earlier
+in the month and is public now, its earlier usage is skipped as if it were free.
+GitHub does not expose historical visibility, so the action cannot detect this.
+Use `override: fallback` for the rest of the month after a private-to-public
+change, or disable the cache so the next run re-reads the report.
+
+An empty `usageItems` list is treated as genuine zero usage. The REST report has
+no completeness marker, so compare with the GitHub billing UI during rollout if
+you suspect the report is incomplete.
 
 ## A larger runner in a public repository is counted
 
@@ -83,7 +99,9 @@ also draw from included compute.
 ## GHES
 
 Set `api-url` to the GHES API root, for example
-`https://ghe.example.com/api/v3`. HTTPS is required. The enhanced billing
+`https://ghe.example.com/api/v3`. It must match the host in the runner-provided
+`GITHUB_API_URL`; the token is never sent to any other host. Leaving `api-url`
+empty uses `GITHUB_API_URL` directly. HTTPS is required. The enhanced billing
 endpoint and the expected schema must be available on that instance; otherwise
 the action fails closed to fallback. Use `visibility-token` if the billing token
 cannot list public repositories.
@@ -106,7 +124,9 @@ Configuration errors exit non-zero with an `::error::` annotation. Common causes
 - `github-runner` and `fallback-runner` are identical.
 - A runner label contains quotes, newlines, spaces, or unsupported characters.
 - `sku-classes` is not a JSON object or uses an unknown class.
-- `api-url` uses HTTP on a non-loopback host.
+- `api-url` uses HTTP on a non-loopback host, or names a host other than
+  `api.github.com`, the runner-provided `GITHUB_API_URL` host, or a loopback
+  test server.
 
 Fix the input rather than relying on fallback; invalid configuration is a
 deployment error, not a billing outage.

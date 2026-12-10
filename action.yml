@@ -56,8 +56,10 @@ inputs:
     default: '60'
   api-url:
     description: >-
-      Optional GitHub API root for GHES or testing. Must be HTTPS, except
-      loopback HTTP. Defaults to GITHUB_API_URL or https://api.github.com.
+      Optional GitHub API root for GHES or testing. Must equal the exact
+      GITHUB_API_URL root or https://api.github.com, except loopback HTTP for
+      tests. Credentials are never sent to another root. Defaults to
+      GITHUB_API_URL or https://api.github.com.
     required: false
     default: ''
 outputs:

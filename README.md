@@ -79,7 +79,7 @@ scope. See [examples/](examples/) for complete workflows.
 | `sku-classes` | no | empty | JSON overrides mapping SKUs to `included`, `public-free`, or `excluded`. |
 | `override` | no | `auto` | `auto`, `github`, or `fallback`. Overrides skip billing and cache. |
 | `timeout-seconds` | no | `60` | Total request budget for billing and visibility calls, `10`-`300`. |
-| `api-url` | no | empty | API root for GHES or testing. HTTPS required except loopback HTTP. |
+| `api-url` | no | empty | API root for GHES or testing. HTTPS required except loopback HTTP. Must equal the exact `GITHUB_API_URL` root or `https://api.github.com`; credentials are never sent elsewhere. |
 
 See [docs/configuration.md](docs/configuration.md) for validation rules, runner
 specifications, and override behavior.
@@ -109,9 +109,18 @@ specifications, and override behavior.
 - Storage, cache storage, custom image storage, snapshots, and self-hosted
   runners do not consume included compute.
 - Unknown Actions or Sandbox SKUs fail closed to the fallback runner. Add an
-  explicit `sku-classes` mapping after verifying the SKU against your bill.
-- Missing or invalid credentials, timeouts, malformed responses, redirects, and
-  unknown SKUs all select fallback with a warning rather than failing the job.
+  explicit `sku-classes` mapping after verifying the SKU against your bill. The
+  legacy `paid` class is an alias for `excluded`, preserving the behavior of
+  older releases; use `included` explicitly for SKUs that draw from the included
+  amount.
+- Missing or invalid credentials, timeouts, malformed responses, redirects,
+  paginated billing reports, and unknown SKUs all select fallback with a warning
+  rather than failing the job.
+- An empty report is treated as zero usage. The REST report has no completeness
+  marker, so compare with the GitHub billing UI during rollout.
+- Visibility is read at decision time. A repository that became public
+  mid-month can have earlier private usage undercounted. Use
+  `override: fallback` for the rest of the month after such a change.
 
 The default threshold of 99% is a switch point, not a hard cap. Concurrent or
 queued jobs can overshoot it. See [docs/billing.md](docs/billing.md) for the

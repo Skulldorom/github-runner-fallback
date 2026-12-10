@@ -9,6 +9,7 @@ permissions:
 jobs:
   select-amd64:
     runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
     outputs:
       runner: ${{ steps.select.outputs.runner }}
     steps:
@@ -24,6 +25,7 @@ jobs:
 
   select-arm64:
     runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
     outputs:
       runner: ${{ steps.select.outputs.runner }}
     steps:

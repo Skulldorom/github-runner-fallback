@@ -43,6 +43,13 @@ reused after a configuration change. The month is also stored separately and
 checked on read, so a decision from the previous billing cycle is rejected even
 if the prefix somehow matched.
 
+The billing and visibility tokens are deliberately excluded from the identity
+and are never stored or hashed. They do not change the decision for a given
+organization and configuration. Public repository visibility is public data, so
+a different visibility token reads the same listing. If a token cannot read the
+listing, the decision fails closed to fallback rather than reusing a cache
+entry.
+
 The cache key has the form:
 
 ```text
@@ -95,8 +102,14 @@ On read, the action rejects the entry when:
 - The observation time is in the future.
 
 Writes use `tempfile.mkstemp` in the destination directory, flush and `fsync`,
-then `os.replace` for atomic publication. A failed write only marks the
-decision as non-cacheable; it never fails the job.
+then `os.replace` for atomic publication. Each write gets its own temporary
+file, so two selector invocations in the same job cannot overwrite each other's
+partial writes. A failed write only marks the decision as non-cacheable; it
+never fails the job.
+
+The restored decision file itself has a stable name so `actions/cache` can
+restore and save it. Invocations that use different inputs have different cache
+prefixes and never read each other's decision.
 
 ## Workflow integration
 

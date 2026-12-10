@@ -11,6 +11,7 @@ jobs:
   select-runner:
     # The selector must stay available after the GitHub allowance is exhausted.
     runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
     outputs:
       runner: ${{ steps.select.outputs.runner }}
     steps:

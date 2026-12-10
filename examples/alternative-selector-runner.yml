@@ -11,6 +11,7 @@ jobs:
     # Any always-on Linux runner with Python 3.9+ and bash works. This example
     # uses a minimal self-hosted selector instead of a hosted provider.
     runs-on: [self-hosted, linux, selector]
+    timeout-minutes: 10
     outputs:
       runner: ${{ steps.select.outputs.runner }}
       cacheable: ${{ steps.select.outputs.cacheable }}

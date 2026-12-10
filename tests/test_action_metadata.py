@@ -184,6 +184,7 @@ class RuntimeDependencyTests(unittest.TestCase):
             "contextlib",
             "datetime",
             "decimal",
+            "email",
             "functools",
             "hashlib",
             "json",
@@ -249,6 +250,25 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn("jobs", data)
                 text = path.read_text(encoding="utf-8")
                 self.assertIn("Skulldorom/github-runner-fallback@", text)
+
+    def test_example_selector_jobs_declare_a_timeout(self):
+        for path in sorted(EXAMPLES.glob("*.yml")):
+            data = load_yaml(path)
+            for selector, job in (data.get("jobs") or {}).items():
+                steps = job.get("steps") or []
+                is_selector = any(
+                    isinstance(step, dict)
+                    and str(step.get("uses", "")).startswith(
+                        "Skulldorom/github-runner-fallback@"
+                    )
+                    for step in steps
+                )
+                if not is_selector:
+                    continue
+                with self.subTest(path=path.name, job=selector):
+                    timeout = job.get("timeout-minutes")
+                    self.assertIsInstance(timeout, int)
+                    self.assertGreater(timeout, 0)
 
     def test_json_runner_outputs_are_consumed_with_fromjson(self):
         for path in sorted(EXAMPLES.glob("*.yml")):

@@ -26,6 +26,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 VERSION = "1.0.0"
@@ -51,7 +52,7 @@ CLASS_INCLUDED = "included"
 CLASS_PUBLIC_FREE = "public-free"
 CLASS_EXCLUDED = "excluded"
 SKU_CLASS_VALUES = (CLASS_INCLUDED, CLASS_PUBLIC_FREE, CLASS_EXCLUDED)
-SKU_CLASS_ALIASES = {"paid": CLASS_INCLUDED}
+SKU_CLASS_ALIASES = {"paid": CLASS_EXCLUDED}
 
 # Standard GitHub-hosted runners are free in public repositories. These SKUs
 # are therefore counted only for private/internal repositories. The list and
@@ -247,8 +248,11 @@ def _decode_json(raw):
         raise BillingError("malformed-response") from None
 
 
-def validate_api_root(value):
-    """Return a normalized API root or raise ConfigurationError."""
+LOOPBACK_HOSTS = frozenset(("localhost", "127.0.0.1", "::1"))
+
+
+def _normalize_api_root(value):
+    """Validate the structure of an API root and return it normalized."""
     if not isinstance(value, str) or not value or len(value) > 2048:
         raise ConfigurationError("API_URL is invalid")
     if any(ch in value for ch in "\r\n\t "):
@@ -267,15 +271,48 @@ def validate_api_root(value):
         raise ConfigurationError("API_URL must not include credentials")
     if parsed.query or parsed.fragment:
         raise ConfigurationError("API_URL must not include a query or fragment")
-    if scheme == "http" and host not in ("localhost", "127.0.0.1", "::1"):
+    if scheme == "http" and host not in LOOPBACK_HOSTS:
         raise ConfigurationError("API_URL must use https outside loopback hosts")
     path = parsed.path or ""
     if path in ("", "/"):
         path = ""
     elif not path.startswith("/") or ".." in path.split("/"):
         raise ConfigurationError("API_URL path is invalid")
-    netloc = parsed.netloc
-    return "%s://%s%s" % (scheme, netloc, path.rstrip("/"))
+    return "%s://%s%s" % (scheme, parsed.netloc, path.rstrip("/"))
+
+
+def _trusted_api_roots(env):
+    """Return API roots that may receive the billing credential.
+
+    The runner-provided GITHUB_API_URL is trusted because the runner itself
+    controls it. GitHub.com is always trusted. A user-supplied api-url must
+    match one of these roots exactly or be a loopback test server, so a
+    different host, port, or path cannot receive the token.
+    """
+    roots = {DEFAULT_API_ROOT}
+    value = env.get("GITHUB_API_URL")
+    if isinstance(value, str) and value:
+        with contextlib.suppress(ConfigurationError):
+            roots.add(_normalize_api_root(value))
+    return roots
+
+
+def validate_api_root(value, env=None):
+    """Return a normalized API root or raise ConfigurationError.
+
+    Credentials must never be forwarded to an arbitrary root supplied through
+    an action input. Accept GitHub.com, the runner-provided GITHUB_API_URL root,
+    or a loopback test server.
+    """
+    env = os.environ if env is None else env
+    root = _normalize_api_root(value)
+    host = (urllib.parse.urlsplit(root).hostname or "").lower()
+    if host not in LOOPBACK_HOSTS and root not in _trusted_api_roots(env):
+        raise ConfigurationError(
+            "API_URL is not a trusted GitHub API root; use GITHUB_API_URL "
+            "or a loopback server"
+        )
+    return root
 
 
 def api_root(env=None):
@@ -287,20 +324,31 @@ def api_root(env=None):
     """
     env = os.environ if env is None else env
     value = env.get("API_URL") or env.get("GITHUB_API_URL") or DEFAULT_API_ROOT
-    return validate_api_root(value)
+    return validate_api_root(value, env)
 
 
-def _retry_after_seconds(headers):
+def _retry_after_seconds(headers, now_epoch):
     value = headers.get("Retry-After") if headers else None
     if value is None:
         return None
+    text = str(value).strip()
+    if not text:
+        return 10**9
     try:
-        seconds = Decimal(str(value).strip())
+        seconds = Decimal(text)
     except (InvalidOperation, ValueError):
-        return None
-    if not seconds.is_finite() or seconds < 0 or seconds > 120:
-        return None
-    return int(seconds)
+        try:
+            when = parsedate_to_datetime(text)
+        except (TypeError, ValueError, OverflowError):
+            return 10**9
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=dt.timezone.utc)
+        now = dt.datetime.fromtimestamp(now_epoch, dt.timezone.utc)
+        seconds = Decimal(str((when - now).total_seconds()))
+    if not seconds.is_finite() or seconds < 0:
+        # An invalid instruction must not cause an earlier retry.
+        return 10**9
+    return math.ceil(seconds)
 
 
 def _rate_limit_reset_seconds(headers, now_epoch):
@@ -308,10 +356,10 @@ def _rate_limit_reset_seconds(headers, now_epoch):
         return None
     remaining = headers.get("X-RateLimit-Remaining")
     reset = headers.get("X-RateLimit-Reset")
-    if remaining != "0" or reset is None:
+    if remaining is None or str(remaining).strip() != "0" or reset is None:
         return None
     try:
-        reset_epoch = int(reset)
+        reset_epoch = int(str(reset).strip())
     except (TypeError, ValueError):
         return None
     return max(0, reset_epoch - int(now_epoch))
@@ -325,25 +373,63 @@ def _is_retryable_status(status, headers, now_epoch):
         # latter is transient.
         return (
             _rate_limit_reset_seconds(headers, now_epoch) is not None
-            or _retry_after_seconds(headers) is not None
+            or _retry_after_seconds(headers, now_epoch) is not None
         )
     return False
 
 
 def _sleep_for_retry(attempt, headers, now_epoch):
-    retry_after = _retry_after_seconds(headers)
+    retry_after = _retry_after_seconds(headers, now_epoch)
     if retry_after is not None:
         return retry_after
     reset = _rate_limit_reset_seconds(headers, now_epoch)
     if reset is not None:
-        return min(reset, 30)
+        return reset
     return 2 ** (attempt - 1)
 
 
-def _remaining_seconds(budget, clock, started):
-    if isinstance(budget, Deadline):
-        return budget.remaining()
-    return max(0.0, float(budget) - (clock() - started))
+def _remaining_seconds(budget):
+    # `request` normalizes the budget to a Deadline before the retry loop.
+    return budget.remaining()
+
+
+def _has_continuation(headers):
+    """Return True when a response advertises further pages."""
+    if not headers:
+        return False
+    link = headers.get("Link")
+    if link and 'rel="next"' in str(link).replace("rel=next", 'rel="next"'):
+        return True
+    # The enhanced billing endpoint is not paginated; any next-page hint means
+    # the report we received is incomplete and must not be treated as a total.
+    return headers.get("X-Next-Page") not in (None, "")
+
+
+def _read_bounded(response, deadline, chunk_size=64 * 1024, limit=MAX_RESPONSE_BYTES):
+    """Read a response body under a wall-clock deadline.
+
+    A socket timeout bounds each individual read, but a server that trickles
+    bytes forever can keep a single ``read`` alive past the request budget.
+    Reading bounded chunks and checking the shared deadline between chunks
+    caps the total duration for slow-streaming responses.
+    """
+    # `read1` returns as soon as some bytes are available instead of trying to
+    # fill the whole buffer, so the deadline is checked frequently even when a
+    # server trickles the body.
+    read_chunk = getattr(response, "read1", None) or response.read
+    chunks = []
+    total = 0
+    while True:
+        if deadline is not None and deadline.remaining() <= 0:
+            raise BillingError("request-timeout")
+        chunk = read_chunk(min(chunk_size, limit + 1 - total))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise BillingError("response-too-large")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def request(
@@ -353,6 +439,7 @@ def request(
     budget=None,
     opener=None,
     root=None,
+    allow_pagination=False,
     clock=time.monotonic,
     sleep=time.sleep,
     max_attempts=MAX_ATTEMPTS,
@@ -361,7 +448,9 @@ def request(
     """Read a GitHub API resource with bounded retries and a total time budget.
 
     The token is only ever sent in an Authorization header to the configured
-    API root. Redirects are rejected and response bodies are bounded.
+    API root. Redirects are rejected and response bodies are bounded. The
+    billing report is not paginated, so a Link header there is treated as an
+    incomplete response unless the caller explicitly allows pagination.
     """
     if not isinstance(path, str) or not path.startswith("/") or len(path) > 2048:
         raise BillingError("invalid-request-path")
@@ -388,13 +477,13 @@ def request(
             raise BillingError("invalid-request-configuration")
         if not math.isfinite(float(budget)) or budget <= 0:
             raise BillingError("invalid-request-configuration")
+        budget = Deadline(float(budget), clock=clock)
 
     root = validate_api_root(root) if root is not None else api_root()
     opener = opener or urllib.request.build_opener(NoRedirect())
-    started = clock()
     last_reason = "network-error"
     for attempt in range(1, max_attempts + 1):
-        remaining = _remaining_seconds(budget, clock, started)
+        remaining = _remaining_seconds(budget)
         if remaining <= 0:
             raise BillingError("request-timeout")
         headers = {
@@ -409,6 +498,10 @@ def request(
             with opener.open(req, timeout=min(float(timeout), remaining)) as response:
                 status = getattr(response, "status", 200)
                 response_headers = response.headers
+                if status != 200:
+                    raise BillingError("http-%s" % status)
+                if not allow_pagination and _has_continuation(response_headers):
+                    raise BillingError("unexpected-pagination")
                 declared = (
                     response_headers.get("Content-Length") if response_headers else None
                 )
@@ -418,11 +511,7 @@ def request(
                             raise BillingError("response-too-large")
                     except ValueError:
                         pass
-                raw = response.read(MAX_RESPONSE_BYTES + 1)
-                if len(raw) > MAX_RESPONSE_BYTES:
-                    raise BillingError("response-too-large")
-                if status != 200:
-                    raise BillingError("http-%s" % status)
+                raw = _read_bounded(response, budget)
                 return _decode_json(raw)
         except urllib.error.HTTPError as exc:
             status = exc.code
@@ -435,7 +524,7 @@ def request(
             if attempt >= max_attempts:
                 raise BillingError(last_reason) from None
             delay = _sleep_for_retry(attempt, response_headers, time.time())
-            remaining = _remaining_seconds(budget, clock, started)
+            remaining = _remaining_seconds(budget)
             if delay >= remaining:
                 raise BillingError("request-timeout") from None
             sleep(delay)
@@ -446,7 +535,7 @@ def request(
             if attempt >= max_attempts:
                 raise BillingError(last_reason) from None
             delay = _sleep_for_retry(attempt, None, time.time())
-            remaining = _remaining_seconds(budget, clock, started)
+            remaining = _remaining_seconds(budget)
             if delay >= remaining:
                 raise BillingError("request-timeout") from None
             sleep(delay)
@@ -599,7 +688,11 @@ def sku_classes(overrides=None):
 
     Values are `included` (counts toward included compute), `public-free`
     (counts only for private/internal repositories), or `excluded` (ignored).
-    `paid` is accepted as a deprecated alias for `included`.
+
+    `paid` is a deprecated alias for `excluded`. Older releases accepted
+    `paid` but never counted it toward included compute, so mapping it to
+    `included` now would silently over-count. Use `included` explicitly for
+    SKUs that draw from the included amount.
     """
     classes = dict(DEFAULT_SKU_CLASSES)
     if overrides is None:
@@ -653,10 +746,10 @@ def _parse_row_date(value):
         raise BillingError("invalid-billing-date") from None
 
 
-_REPO_RE = re.compile(
-    r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,99})"
-    r"(?:/[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,99}))?\Z"
-)
+# GitHub repository names may contain dots anywhere, including a leading dot
+# (the special `.github` repository). A name may not be exactly `.` or `..`.
+_REPO_NAME = r"(?!(?:\.|\.\.)\Z)[A-Za-z0-9_.-]{1,100}"
+_REPO_RE = re.compile(_REPO_NAME + r"(?:/" + _REPO_NAME + r")?\Z")
 
 
 def _repo_key(value):
@@ -854,7 +947,7 @@ def public_repositories(
             page,
         )
         try:
-            items = api(token, path, budget=budget)
+            items = api(token, path, budget=budget, allow_pagination=True)
         except BillingError:
             raise
         except Exception:

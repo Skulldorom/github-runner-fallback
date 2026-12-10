@@ -54,6 +54,28 @@ fallback-safe selector runner.
 - Cache entries are scoped to the repository and branch and expire quickly near
   the threshold.
 
+## SKU class migration
+
+Older releases accepted `paid` as a SKU class but never added `paid` rows to the
+included-compute total. This release keeps `paid` as a deprecated alias for
+`excluded` so an existing mapping does not silently start counting those rows.
+For each SKU you classified as `paid`:
+
+- Use `excluded` if the SKU does not draw from included compute (the old
+  behavior).
+- Use `included` if the SKU does draw from included compute and you want it
+  counted. This changes accounting and may select fallback earlier.
+
+The new classes are `included`, `public-free`, and `excluded`. A SKU that is not
+in the built-in map and not in `sku-classes` still fails closed to fallback.
+
+## API root and GHES
+
+The `api-url` input is only accepted when it equals `https://api.github.com` or
+the exact runner-provided `GITHUB_API_URL` root, or when it is a loopback test
+server. On GHES, leave it empty to use `GITHUB_API_URL`. A different host, port,
+or path is rejected before any credential is sent.
+
 ## Rollback
 
 Set `override: github` or `override: fallback` to pin the decision while you

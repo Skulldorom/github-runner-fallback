@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -168,6 +169,29 @@ class CliTests(unittest.TestCase):
         self.assertEqual(second_output["source"], "cache")
         self.assertEqual(second_output["runner"], "ubuntu-latest")
         self.assertEqual(len(self.server.requests), before)
+
+    def test_json_runner_spec_is_returned(self):
+        for spec in (
+            '{"group": "self-hosted", "labels": ["self-hosted", "linux"]}',
+            '["self-hosted", "linux", "x64"]',
+        ):
+            with self.subTest(spec=spec):
+                process, output = self.run_cli(
+                    "example-above", extra={"FALLBACK_RUNNER": spec}
+                )
+                self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+                self.assertEqual(json.loads(output["runner"]), json.loads(spec))
+
+    def test_cache_write_failure_is_best_effort(self):
+        blocker = self.temp_path / "blocker"
+        blocker.write_text("not a directory", encoding="utf-8")
+        process, output = self.run_cli(
+            "example-below", ttl="300", cache=blocker / "decision.json"
+        )
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        self.assertEqual(output["source"], "live")
+        self.assertEqual(output["runner"], "ubuntu-latest")
+        self.assertEqual(output["cacheable"], "false")
 
     def test_cache_key_mode(self):
         before = len(self.server.requests)

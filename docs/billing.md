@@ -26,6 +26,12 @@ The summarized `/usage` report used here includes an optional
 `repositoryName`. GitHub's web-only detailed report adds `workflow_path`, which
 is not available through this REST endpoint.
 
+This endpoint returns one report object for the requested month; it is not
+paginated. If the response carries a `Link` header with `rel="next"` or an
+`X-Next-Page` header, the action treats the report as incomplete and selects
+fallback instead of summing a partial page. Pagination is only allowed for the
+separate public-repository listing.
+
 ## Response schema
 
 The response contains `usageItems[]`. Each row includes:
@@ -56,6 +62,19 @@ grossAmount - discountAmount == netAmount   (within $0.01 rounding)
 Rows with missing or contradictory amounts fail closed to fallback. The action
 does not use `netAmount` to decide public versus private, because a public
 standard-runner row and an included private row can both have a zero net amount.
+
+## Empty and incomplete reports
+
+An absent `usageItems` field, a non-list value, a non-object row, or a missing
+required field is treated as an incomplete response and selects fallback. An
+empty `usageItems` list is treated as genuine zero usage for the month.
+
+The REST report has no completeness marker, so the action cannot distinguish a
+truly empty month from a truncated or partially generated report that still
+looks well-formed. A new organization with no usage and a report that silently
+lost rows both appear as an empty list. Run the selector with `override:
+fallback` if you suspect the report is incomplete, and compare against the
+GitHub billing UI during rollout.
 
 ## Included compute
 
@@ -97,6 +116,10 @@ Larger-runner aliases without the `actions_` prefix, such as `linux_4_core` and
 Artifact storage, cache storage, custom image storage, sandbox snapshots, and
 self-hosted runners. They have separate allowances or are free.
 
+The legacy `paid` class is accepted as an alias for `excluded` to preserve the
+behavior of older releases, which never counted `paid` rows. Use `included`
+explicitly for a SKU that draws from the included amount.
+
 ### Unknown SKUs
 
 Unknown Actions or Sandbox SKUs fail closed: the action selects fallback and
@@ -120,6 +143,26 @@ assuming a repository is public.
 
 This listing is public data, but a token avoids the low anonymous rate limit.
 Use `visibility-token` when you want a separate, narrower credential.
+
+### Visibility changes during the month
+
+The listing reflects current visibility, not the visibility on each billing
+row's date. GitHub does not expose historical repository visibility through the
+REST API. The resulting errors are asymmetric:
+
+- Public now, private earlier in the month: earlier private usage is skipped as
+  if it were free. This can under-count included compute and delay fallback.
+- Private now, public earlier: earlier free usage is counted. This over-counts
+  and may select fallback early.
+- Renamed, transferred, or deleted repositories may not match the current
+  listing, so their rows are counted even if the usage was free.
+
+The action counts anything it cannot prove public, which prevents the rename,
+transfer, and deletion cases from under-counting. It cannot prevent the
+private-to-public case. If a repository's visibility changes mid-month, use
+`override: fallback` for the rest of the month, or disable the decision cache
+so the next run reads fresh data. Treat the selector as a conservative budget
+guard, not an authoritative bill.
 
 ## Conservative cases
 

@@ -106,6 +106,42 @@ jobs:
           override: fallback
           cache-ttl: '0'
           api-url: http://127.0.0.1:8765
+      - name: JSON runner specification is preserved
+        id: json
+        uses: ./
+        with:
+          organization: example-above
+          billing-token: test-token
+          included-compute: '18'
+          github-runner: ubuntu-latest
+          fallback-runner: '{"group": "fallback", "labels": ["self-hosted", "linux"]}'
+          cache-ttl: '0'
+          timeout-seconds: '10'
+          api-url: http://127.0.0.1:8765
+      - name: First cached selector run reads billing
+        id: cache-first
+        uses: ./
+        with:
+          organization: example-below
+          billing-token: test-token
+          included-compute: '18'
+          github-runner: ubuntu-latest
+          fallback-runner: ubuntu-24.04
+          cache-ttl: '300'
+          timeout-seconds: '10'
+          api-url: http://127.0.0.1:8765
+      - name: Second cached selector run reuses the decision
+        id: cache-second
+        uses: ./
+        with:
+          organization: example-below
+          billing-token: test-token
+          included-compute: '18'
+          github-runner: ubuntu-latest
+          fallback-runner: ubuntu-24.04
+          cache-ttl: '300'
+          timeout-seconds: '10'
+          api-url: http://127.0.0.1:8765
       - name: Verify selector outputs
         shell: bash
         timeout-minutes: 1
@@ -121,6 +157,10 @@ jobs:
           MISSING_REASON: ${{ steps.missing.outputs.reason }}
           OVERRIDE_RUNNER: ${{ steps.override.outputs.runner }}
           OVERRIDE_SOURCE: ${{ steps.override.outputs.source }}
+          JSON_RUNNER: ${{ steps.json.outputs.runner }}
+          CACHE_FIRST_SOURCE: ${{ steps.cache-first.outputs.source }}
+          CACHE_SECOND_SOURCE: ${{ steps.cache-second.outputs.source }}
+          CACHE_SECOND_RUNNER: ${{ steps.cache-second.outputs.runner }}
         run: |
           set -euo pipefail
           test "$BELOW_RUNNER" = "ubuntu-latest"
@@ -134,6 +174,10 @@ jobs:
           test "$MISSING_REASON" = "missing-credentials"
           test "$OVERRIDE_RUNNER" = "ubuntu-24.04"
           test "$OVERRIDE_SOURCE" = "override"
+          test "$JSON_RUNNER" = '{"group":"fallback","labels":["self-hosted","linux"]}'
+          test -n "$CACHE_FIRST_SOURCE"
+          test "$CACHE_SECOND_SOURCE" = "cache"
+          test "$CACHE_SECOND_RUNNER" = "ubuntu-latest"
 
   consume-github:
     name: Run downstream job on the GitHub-hosted label
