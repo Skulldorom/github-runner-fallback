@@ -1,49 +1,28 @@
 # GitHub Runner Fallback
 
-Use GitHub's included Actions compute first, then switch to a runner of your choice. Return to GitHub when the monthly allowance renews.
+Use GitHub's included Actions compute first, then select a fallback runner on demand. No scheduled workflow, database, server or organization variable write token.
 
-No server, database, Docker, external dependencies or fallback provider billing API required.
+## Usage
 
-## Setup
+Install your fallback provider and verify repository access. Create a BILLING_TOKEN secret authorized to read the target organization's enhanced billing usage. Use a trusted workflow and pin this action to a reviewed commit. See [example workflow](examples/on-demand.yml).
 
-1. Install the fallback runner provider in the target organization and verify its runner labels and repository access.
-2. Create selected-repository organization Actions variables (e.g. CI_RUNNER), initialized to ubuntu-latest. Ensure no repository or environment variable shadows them.
-3. Copy config.example.json and customize the organization, allowance, SKU classification and runner labels. Remove the ARM64 route if unused. Verify current plan and SKU rates. GitHub Team's $18 included compute is equivalent to 3,000 standard $0.006 Linux minutes; other runner types differ.
-4. In a trusted management repository outside the exhausted billing scope, copy fallback.py and examples/fallback.yml (the latter to .github/workflows/fallback.yml). Public standard runners are generally free; protect the management branch and secrets and do not run this workflow on pull requests.
-5. Create Actions secrets BILLING_TOKEN (classic PAT authorized for enhanced organization billing usage; verify required scopes in GitHub's docs), VARIABLES_TOKEN (separate token authorized for organization Variables read/write), and FALLBACK_CONFIG (complete JSON configuration). Never commit these or actual organization information to a public repository.
-6. Run the workflow manually in dry-run mode. Verify the proposed decisions privately. Set repository variable FALLBACK_APPLY to true only when ready.
-7. Change participating workflows to:
+The selector job itself must run on a runner that remains available after GitHub's allowance is exhausted (e.g. Blacksmith). It outputs a label for downstream jobs using needs.select-runner.outputs.runner. Do not check out or execute untrusted code in the credential-bearing selector job. Fork PRs without secrets choose fallback; ensure fallback isolation and access are appropriate.
 
-```yaml
-runs-on: ${{ vars.CI_RUNNER }}
-```
+## Defaults
 
-Keep release/deployment jobs on appropriate trusted runners. Do not use a persistent self-hosted fallback for untrusted code. Labels are single strings, not arrays or groups.
+- Threshold: 95% (for $18 included compute, $17.10 used; 150 equivalent standard Linux minutes remain).
+- Cache: 300 seconds, configurable from 0 (disabled) to 3600.
+- UTC month rollover invalidates previous cache.
+- Billing API failures and missing credentials select fallback.
+- Unknown minute SKUs select fallback; supply a complete sku-classes JSON mapping to classify paid or excluded SKUs explicitly.
+- Single runner labels; use separate selector calls for different architectures.
 
-## Local usage
-
-Python 3.11+; no installation required.
-
-```sh
-python3 -m unittest discover -s tests -v
-python3 fallback.py --config config.json
-python3 fallback.py --config config.json --apply
-```
-
-Supply the two tokens securely in the environment. Dry-run still reads existing variables to check ownership. The script never creates a variable or changes its visibility. It refuses unexpected existing values.
-
-## How it works
-
-Each run queries the current UTC calendar month's enhanced billing usage, sums gross Actions minute charges for explicitly classified included SKUs, and chooses GitHub below the threshold (90% by default) or the fallback at/above it. On renewal the next successful poll below threshold selects GitHub again. Multiple organizations and independent architecture labels are supported with credentials authorized for all configured organizations.
+The cache stores only the decision and configuration identity, not tokens or raw billing totals. GitHub Actions cache is scoped by repository and branch, is not a trusted security boundary, and is not shared across organizations or repositories. Use only with trusted cache writers; disable caching where untrusted workflows can poison a relevant cache. Cache entries are immutable; time buckets and internal TTL checks prevent indefinite reuse. Concurrent cache misses may fetch separately. Cache is an optimization, not a quota reservation.
 
 ## Limitations
 
-- Billing reports lag, and empty or incomplete upstream reports can undercount; this is a simple threshold switch, not real-time accounting or a hard spending cap. It does not persist a monthly latch, so a downward correction can cause an early switch back. Configure a generous buffer and provider-side budgets.
-- Unknown minute SKUs, unexpected billing dates and API failures are errors; the affected organization is skipped or may be partially updated if a later write fails. Existing selectors remain in effect on read failure.
-- The scheduler runs every 15 minutes by default, may be delayed by GitHub and must remain runnable independently of the target organization's allowance.
-- Only newly evaluated jobs use updated variables. No automatic retry or migration of queued jobs.
-- Fallback availability and spending are managed by the provider, not this script. Public standard-runner billing treatment and the enhanced billing response must be checked against real account reports before enabling.
-- Only one trusted writer should manage these variables. Rechecking before PATCH reduces but does not eliminate races; no atomic multi-variable update.
-- This initial implementation requires live API validation before production use. No live credentials or private organization details are included.
+Billing reports can lag and parallel jobs may exhaust the remaining allowance. A 95% threshold is not a hard cap. Consider 90% for heavy concurrent workloads and enforce spending budgets separately. The selector consumes fallback compute on every workflow, even on cache hits. No automatic retry of queued jobs. The next successful selection below threshold returns to GitHub; downward billing corrections can also trigger this. Public standard runner usage and account-specific SKU classifications must be verified against real billing reports before enabling. No fallback-provider billing integration.
 
-Official docs: [billing usage](https://docs.github.com/en/rest/billing/usage), [organization variables](https://docs.github.com/en/rest/actions/variables).
+Python 3.11+ on the selector runner is required. Run tests with python3 -m unittest discover -s tests -v.
+
+The previous scheduled variable-switcher implementation remains available in earlier Git history; remove its schedule if migrating. No production credentials are needed to test this repository.
