@@ -21,6 +21,22 @@ Use a small Blacksmith runner for the selector and the size you need for
 downstream jobs. The selector must remain available after the GitHub allowance
 is exhausted. A GitHub-hosted selector would queue at that point.
 
+## Zipline
+
+Zipline publishes runner labels such as:
+
+| Label | Architecture |
+| --- | --- |
+| `zipline-2vcpu` | AMD64 |
+| `zipline-4vcpu` | AMD64 |
+| `zipline-8vcpu` | AMD64 |
+| `zipline-4vcpu-ubuntu-2604` | AMD64 |
+
+Sizes go up to 64 vCPU. The default image is Ubuntu 24.04, and
+`-ubuntu-2604` at the end of a label selects Ubuntu 26.04. See the
+[full label table](https://zipline.fast/docs/sizes). There are no ARM64,
+Windows, or macOS runners, so those jobs need another fallback.
+
 ## GitHub-hosted larger runners
 
 If your organization uses GitHub Team or Enterprise Cloud, larger runners draw
